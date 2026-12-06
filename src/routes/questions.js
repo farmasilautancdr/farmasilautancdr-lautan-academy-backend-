@@ -3,6 +3,21 @@ import { pool } from '../config/db.js';
 import { requireAuth, requireScope } from '../middleware/auth.js';
 import { hitRateLimit } from '../middleware/rateLimit.js';
 import { logAuditSafe } from '../services/auditLog.js';
+import { findTopicCollision, collisionError } from '../services/topicNamespace.js';
+
+// True only when this topic already has at least one other question in
+// standard_questions — adding/editing a question under an already-
+// established Module Quiz topic isn't a new entry into the shared
+// namespace, so it shouldn't be re-checked against Content/Video Training.
+async function standardTopicAlreadyExists(topic, excludeId = null) {
+  const { rows } = await pool.query(
+    excludeId
+      ? 'select 1 from standard_questions where topic=$1 and id != $2 limit 1'
+      : 'select 1 from standard_questions where topic=$1 limit 1',
+    excludeId ? [topic, excludeId] : [topic]
+  );
+  return rows.length > 0;
+}
 
 export const questionsRouter = Router();
 
@@ -123,6 +138,11 @@ questionsRouter.post('/', requireAuth, requireScope('supervisor'), async (req, r
   const { error, row } = validateQuestionBody(req.body);
   if (error) return res.status(400).json({ status: 'error', error });
 
+  if (!(await standardTopicAlreadyExists(row.topic))) {
+    const collision = await findTopicCollision(row.topic, { exclude: 'standard_questions' });
+    if (collision) return res.status(400).json({ status: 'error', error: collisionError(row.topic, collision) });
+  }
+
   const { rows } = await pool.query(
     `insert into standard_questions
       (topic, question_en, question_ms, opt1_en, opt2_en, opt3_en, opt4_en, opt1_ms, opt2_ms, opt3_ms, opt4_ms, correct, status)
@@ -160,6 +180,8 @@ questionsRouter.patch('/topic/rename', requireAuth, requireScope('supervisor'), 
   if (newTopic === oldTopic) {
     return res.status(400).json({ status: 'error', error: 'That\'s already the topic name.' });
   }
+  const collision = await findTopicCollision(newTopic, { exclude: 'standard_questions' });
+  if (collision) return res.status(400).json({ status: 'error', error: collisionError(newTopic, collision) });
 
   let counts;
   try {
@@ -197,6 +219,11 @@ questionsRouter.patch('/:id', requireAuth, requireScope('supervisor'), async (re
 
   const { error, row } = validateQuestionBody(req.body);
   if (error) return res.status(400).json({ status: 'error', error });
+
+  if (!(await standardTopicAlreadyExists(row.topic, id))) {
+    const collision = await findTopicCollision(row.topic, { exclude: 'standard_questions' });
+    if (collision) return res.status(400).json({ status: 'error', error: collisionError(row.topic, collision) });
+  }
 
   await pool.query(
     `update standard_questions set

@@ -3,6 +3,7 @@ import { pool } from '../config/db.js';
 import { requireAuth, requireScope } from '../middleware/auth.js';
 import { hitRateLimit } from '../middleware/rateLimit.js';
 import { logAuditSafe } from '../services/auditLog.js';
+import { findTopicCollision, collisionError } from '../services/topicNamespace.js';
 
 export const videoTrainingsRouter = Router();
 export const videoQuestionsRouter = Router();
@@ -130,6 +131,11 @@ videoTrainingsRouter.post('/', requireAuth, requireScope('supervisor'), async (r
   }
   if (!Number.isFinite(hours) || hours <= 0) {
     return res.status(400).json({ status: 'error', error: 'Hours must be a positive number.' });
+  }
+  const { rows: existingTopic } = await pool.query('select 1 from video_trainings where topic = $1 limit 1', [topic]);
+  if (!existingTopic.length) {
+    const collision = await findTopicCollision(topic, { exclude: 'video_trainings' });
+    if (collision) return res.status(400).json({ status: 'error', error: collisionError(topic, collision) });
   }
 
   const { rows } = await pool.query(

@@ -5,6 +5,21 @@ import { requireAuth, requireScope } from '../middleware/auth.js';
 import { env } from '../config/env.js';
 import { logAuditSafe } from '../services/auditLog.js';
 import { hitRateLimit } from '../middleware/rateLimit.js';
+import { findTopicCollision, collisionError } from '../services/topicNamespace.js';
+
+// True only the first time a topic becomes quiz-required in Content —
+// adding a second reading/quiz-required resource under an already-accepted
+// quiz topic isn't a new entry into the shared namespace, so it shouldn't
+// be re-checked (and would otherwise collide with itself).
+async function contentTopicAlreadyQuizRequired(topic, excludeId = null) {
+  const { rows } = await pool.query(
+    excludeId
+      ? 'select 1 from content where topic=$1 and quiz_required and id != $2 limit 1'
+      : 'select 1 from content where topic=$1 and quiz_required limit 1',
+    excludeId ? [topic, excludeId] : [topic]
+  );
+  return rows.length > 0;
+}
 
 export const contentRouter = Router();
 
@@ -92,6 +107,10 @@ contentRouter.post('/', requireAuth, requireScope('supervisor'), async (req, res
   if (quizRequired && (!Number.isFinite(hours) || hours <= 0)) {
     return res.status(400).json({ status: 'error', error: 'Hours must be a positive number.' });
   }
+  if (quizRequired && !(await contentTopicAlreadyQuizRequired(topic))) {
+    const collision = await findTopicCollision(topic, { exclude: 'content' });
+    if (collision) return res.status(400).json({ status: 'error', error: collisionError(topic, collision) });
+  }
   const { rows } = await pool.query(
     'insert into content (topic, category, title, body, link, quiz_required, hours) values ($1,$2,$3,$4,$5,$6,$7) returning id',
     [topic, category, title, body, link, quizRequired, quizRequired ? hours : 1]
@@ -127,6 +146,10 @@ contentRouter.patch('/:id', requireAuth, requireScope('supervisor'), async (req,
   }
   if (quizRequired && (!Number.isFinite(hours) || hours <= 0)) {
     return res.status(400).json({ status: 'error', error: 'Hours must be a positive number.' });
+  }
+  if (quizRequired && !(await contentTopicAlreadyQuizRequired(topic, id))) {
+    const collision = await findTopicCollision(topic, { exclude: 'content' });
+    if (collision) return res.status(400).json({ status: 'error', error: collisionError(topic, collision) });
   }
 
   await pool.query(
